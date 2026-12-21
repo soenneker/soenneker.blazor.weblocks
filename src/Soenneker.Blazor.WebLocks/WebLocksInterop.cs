@@ -19,10 +19,11 @@ public sealed class WebLocksInterop(IModuleImportUtil modules) : IWebLocksIntero
     private ValueAtomicBool _disposed;
     private readonly object _disposeSync = new();
     private Task? _disposeTask;
-    private async ValueTask<IJSObjectReference> Module(CancellationToken cancellationToken)
+    private Action<string>? _removeLease;
+    private ValueTask<IJSObjectReference> Module(CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed.Value, this);
-        return await modules.GetContentModuleReference(ModulePath, cancellationToken);
+        return modules.GetContentModuleReference(ModulePath, cancellationToken);
     }
     public async ValueTask Initialize(CancellationToken cancellationToken = default) => _ = await Module(cancellationToken);
     public async ValueTask<bool> IsSupported(CancellationToken cancellationToken = default) =>
@@ -36,21 +37,23 @@ public sealed class WebLocksInterop(IModuleImportUtil modules) : IWebLocksIntero
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (name.StartsWith('-'))
             throw new ArgumentException("Browser lock names cannot start with '-'.", nameof(name));
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-        IJSObjectReference module = await Module(linked.Token);
-        var lease = new WebLockLease(name, shared, module, id => _leases.TryRemove(id, out _));
+        CancellationToken lifetime = _lifetime.Token;
+        using CancellationTokenSource? source = cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime) : null;
+        CancellationToken linked = source?.Token ?? lifetime;
+        IJSObjectReference module = await Module(linked);
+        var lease = new WebLockLease(name, shared, module, _removeLease ??= RemoveLease);
         _leases.TryAdd(lease.Id, lease);
         try
         {
             try
             {
-                linked.Token.ThrowIfCancellationRequested();
+                linked.ThrowIfCancellationRequested();
                 // Register before observing cancellation so cleanup cannot overtake creation in JavaScript.
                 await module.InvokeVoidAsync("request", lease.Id, name, shared, ifAvailable, lease.Reference);
             }
             finally { lease.Registered.TrySetResult(); }
-            bool acquired = await lease.Completion.Task.WaitAsync(linked.Token);
-            linked.Token.ThrowIfCancellationRequested();
+            bool acquired = await lease.Completion.Task.WaitAsync(linked);
+            linked.ThrowIfCancellationRequested();
             if (acquired)
                 return lease;
             await lease.DisposeAsync();
@@ -62,6 +65,8 @@ public sealed class WebLocksInterop(IModuleImportUtil modules) : IWebLocksIntero
             throw;
         }
     }
+    private void RemoveLease(string id) => _leases.TryRemove(id, out _);
+
     public ValueTask DisposeAsync()
     {
         lock (_disposeSync)
@@ -74,7 +79,11 @@ public sealed class WebLocksInterop(IModuleImportUtil modules) : IWebLocksIntero
             return;
         await _lifetime.CancelAsync();
         // Cached module references belong to DI, not to individual consumers.
-        try { await Task.WhenAll(_leases.Values.Select(item => item.DisposeAsync().AsTask())); }
+        try
+        {
+            if (!_leases.IsEmpty)
+                await Task.WhenAll(_leases.Values.Select(static item => item.DisposeAsync().AsTask()));
+        }
         finally { _lifetime.Dispose(); }
     }
 }
