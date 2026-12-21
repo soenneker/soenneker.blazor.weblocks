@@ -14,7 +14,10 @@ namespace Soenneker.Blazor.WebLocks;
 public sealed class WebLocksInterop(IModuleImportUtil modules) : IWebLocksInterop
 {
     private const string ModulePath = "./_content/Soenneker.Blazor.WebLocks/js/weblocksinterop.js";
-    private readonly ConcurrentDictionary<string, WebLockLease> _leases = new();
+    private static readonly object _true = true;
+    private static readonly object _false = false;
+
+    private readonly ConcurrentDictionary<string, WebLockLease> _leases = new(concurrencyLevel: 4, capacity: 11);
     private readonly CancellationTokenSource _lifetime = new();
     private ValueAtomicBool _disposed;
     private readonly object _disposeSync = new();
@@ -49,7 +52,7 @@ public sealed class WebLocksInterop(IModuleImportUtil modules) : IWebLocksIntero
             {
                 linked.ThrowIfCancellationRequested();
                 // Register before observing cancellation so cleanup cannot overtake creation in JavaScript.
-                await module.InvokeVoidAsync("request", lease.Id, name, shared, ifAvailable, lease.Reference);
+                await module.InvokeVoidAsync("request", lease.Id, name, shared ? _true : _false, ifAvailable ? _true : _false, lease.Reference);
             }
             finally { lease.Registered.TrySetResult(); }
             bool acquired = await lease.Completion.Task.WaitAsync(linked);
@@ -82,7 +85,13 @@ public sealed class WebLocksInterop(IModuleImportUtil modules) : IWebLocksIntero
         try
         {
             if (!_leases.IsEmpty)
-                await Task.WhenAll(_leases.Values.Select(static item => item.DisposeAsync().AsTask()));
+            {
+                var snapshot = _leases.Values;
+                if (snapshot.Count == 1)
+                    await snapshot.Single().DisposeAsync();
+                else
+                    await Task.WhenAll(snapshot.Select(static item => item.DisposeAsync().AsTask()));
+            }
         }
         finally { _lifetime.Dispose(); }
     }
