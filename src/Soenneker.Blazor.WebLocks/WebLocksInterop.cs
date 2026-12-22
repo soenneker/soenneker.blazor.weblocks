@@ -10,12 +10,9 @@ using Soenneker.Blazor.WebLocks.Abstract;
 
 namespace Soenneker.Blazor.WebLocks;
 
-
 public sealed class WebLocksInterop(IModuleImportUtil modules) : IWebLocksInterop
 {
     private const string ModulePath = "./_content/Soenneker.Blazor.WebLocks/js/weblocksinterop.js";
-    private static readonly object _true = true;
-    private static readonly object _false = false;
 
     private readonly ConcurrentDictionary<string, WebLockLease> _leases = new(concurrencyLevel: 4, capacity: 11);
     private readonly CancellationTokenSource _lifetime = new();
@@ -52,7 +49,7 @@ public sealed class WebLocksInterop(IModuleImportUtil modules) : IWebLocksIntero
             {
                 linked.ThrowIfCancellationRequested();
                 // Register before observing cancellation so cleanup cannot overtake creation in JavaScript.
-                await module.InvokeVoidAsync("request", lease.Id, name, shared ? _true : _false, ifAvailable ? _true : _false, lease.Reference);
+                await module.InvokeVoidAsync("request", lease.Id, name, shared, ifAvailable, lease.Reference);
             }
             finally { lease.Registered.TrySetResult(); }
             bool acquired = await lease.Completion.Task.WaitAsync(linked);
